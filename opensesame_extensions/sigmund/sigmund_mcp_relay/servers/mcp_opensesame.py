@@ -27,6 +27,7 @@ from libqtopensesame.misc.translate import translation_context
 
 _ = translation_context('sigmund_mcp_relay', category='extension')
 logger = logging.getLogger(__name__)
+last_ret_val = None  # is set to the return value of the last experiment run
 
 ACTION_CANCELLED = 'I do not approve this action.'
 MAX_POOL_FILES = 20
@@ -595,6 +596,16 @@ def make_mcp(extension):
             whenever you're unsure about the current state.
             """
             return _get_experiment_structure(extension)
+            
+        @server.tool()
+        def get_experiment_execution_result() -> str:
+            """Call this tool when the user asks you to fix an error in an 
+            experiment. Returns a detailed error message (if any) that 
+            occurred during the last run of the experiment.
+            """
+            if last_ret_val is None:
+                return 'The experiment finished successfully'
+            return str(last_ret_val)
             
         return server
 
