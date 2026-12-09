@@ -26,6 +26,8 @@ class Sigmund(BaseExtension):
             self.activate()
 
     def event_end_experiment(self, ret_val):
+        if cfg.sigmund_mcp_relay_enabled:
+            return
         if ret_val is None or isinstance(ret_val, UserAborted):
             self._current_exception = None
             return
