@@ -65,10 +65,13 @@ class SigmundMcpRelay(BaseExtension):
         # Create the dock widget if it doesn't exist yet
         if self._dock_widget is None:
             self._dock_widget = QDockWidget(_('Sigmund'), self.main_window)
-            self._dock_widget.setObjectName('sigmund_mcp_relay')
+            self._dock_widget.setObjectName('sigmund_mcp_relay')            
             self._relay_widget = SigmundMCPRelayWidget(self._dock_widget, self)
-            self._relay_widget.switch_to_sigmund_2.connect(
-                self._switch_to_sigmund_2)
+            if cfg.sigmund_mcp_relay_show_version_toggle:
+                self._relay_widget.switch_to_sigmund_2.connect(
+                    self._switch_to_sigmund_2)
+            else:
+                self._relay_widget._switch_version_button.hide()
             self._dock_widget.setWidget(self._relay_widget)
             self.main_window.addDockWidget(Qt.RightDockWidgetArea,
                                            self._dock_widget)
