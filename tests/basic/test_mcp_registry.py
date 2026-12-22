@@ -30,7 +30,9 @@ EXPECTED_TOOLS = {
     'get_item_script',
     'get_inline_script',
     'get_inline_javascript',
-    'get_current_experiment_structure'
+    'get_current_experiment_structure',
+    'get_experiment_execution_result',
+    'test_run',
 }
 
 
@@ -73,6 +75,10 @@ class check_registry(unittest.TestCase):
             ['parent_sequence_name'])
         self.assertNotIn('required',
             tools['get_general_script'].input_schema)
+        test_run_schema = tools['test_run'].input_schema
+        self.assertEqual(set(test_run_schema['properties']),
+                         {'timeout_s', 'log', 'variables'})
+        self.assertNotIn('required', test_run_schema)
         # Unknown tools and invalid arguments raise clean ToolErrors, rather
         # than crashing the server.
         with self.assertRaises(ToolError):

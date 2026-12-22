@@ -6,11 +6,12 @@ main OpenSesame repository (tests/gui/test_gui.py): offscreen Qt platform, the
 application arguments of the regular entry point (--start-clean so that no
 window state is restored), and no saving of state on close. The differences:
 
-- The extensions that phone home or spawn auxiliary processes during startup
-  are disabled: analytics (pings a server through a hidden web view), the old
-  SigmundAI copilot (dials sigmundai.eu), jupyter_console (spawns an
-  in-process kernel), and automatic_backup (touches the user's backup
-  folder).
+- The extensions that phone home, touch user data, or produce background
+  output during startup are disabled: analytics, updater, the old SigmundAI
+  copilot, automatic_backup, and get_started. Disabling the old copilot also
+  prevents it from competing with another Sigmund connection. The separate
+  sigmund_mcp_relay extension remains available for the MCP tests, and
+  jupyter_console is enabled so that test_run can use a real experiment kernel.
 - The relay credentials of mcp_relay.agent.widget.load_state are neutralized
   (conftest.py does this too, but the harness repeats it so that the
   guarantee holds even when the harness is used outside of pytest), so that
@@ -45,9 +46,10 @@ from libqtopensesame.misc.config import cfg
 # docstring.
 DISABLED_EXTENSIONS = (
     'analytics',
+    'updater',
     'sigmund',        # the old SigmundAI copilot, not the MCP relay
-    'jupyter_console',
     'automatic_backup',
+    'get_started',
 )
 
 _instance = None
@@ -89,6 +91,8 @@ class _OpenSesameHarness:
                 cfg_key = f'plugin_enabled_{name}'
                 cfg.register(cfg_key, True)
                 setattr(cfg, cfg_key, False)
+            cfg.register('plugin_enabled_jupyter_console', True)
+            cfg.plugin_enabled_jupyter_console = True
             from qtpy.QtWidgets import QApplication
             from libqtopensesame.qtopensesame import QtOpenSesame
             self.app = QApplication.instance() or QApplication(sys.argv)
@@ -102,9 +106,11 @@ class _OpenSesameHarness:
             cfg.sigmund_mcp_relay_review_actions = False
         finally:
             sys.argv = old_argv
-        # The window is intentionally not closed on teardown: the process
-        # exits right after the tests anyway, and closing would trigger noisy
-        # tear-down code of core extensions on some systems.
+        # The window is shared by all tests in the session and is closed by
+        # the session teardown in conftest.py, after the last test. Closing it
+        # earlier would shut down extensions (including JupyterConsole) that
+        # later tests still need. QtWebEngine also does not tolerate being
+        # torn down and recreated within the same process.
 
     @property
     def ext(self):

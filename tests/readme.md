@@ -27,8 +27,10 @@ which boots OpenSesame once per test session.
 credentials via `mcp_relay.agent.widget.load_state`, so that the relay agent
 stays disconnected even on machines that are paired with the real relay. In
 addition, the boot procedure disables the extensions that phone home or
-spawn processes on startup (`analytics`, the old `sigmund` copilot,
-`jupyter_console`, and `automatic_backup`).
+touch user data on startup (`analytics`, the old `sigmund` copilot, and
+`automatic_backup`). `jupyter_console` remains enabled for the `test_run`
+tests. The shared main window is closed only during session teardown, so
+that one test cannot invalidate the Jupyter console for subsequent tests.
 
 ## Running the tests
 

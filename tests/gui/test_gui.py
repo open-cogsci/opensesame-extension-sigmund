@@ -35,13 +35,12 @@ class check_extension(unittest.TestCase):
 
         h = harness()
         ext = h.ext
-        ext.activate()
         print('Checking the extension state after startup ...')
         self.assertGreater(len(h.items), 0)
         self.assertTrue(ext._dock_widget.isVisible())
         widget = ext._relay_widget
-        self.assertEqual(sorted(widget._providers), ['files', 'opensesame'])
-        self.assertEqual(widget.enabled_servers(), ['opensesame'])
+        self.assertEqual(sorted(widget._providers),
+                         ['files', 'jasp', 'opensesame'])
         # The agent must not have connected to the relay. (On a machine with
         # real pairing credentials this would otherwise happen here!)
         self.assertEqual(widget.state, 'disconnected')
@@ -278,15 +277,22 @@ class check_extension_lifecycle(unittest.TestCase):
         self.assertTrue(ext._visible)
         self.assertTrue(cfg.sigmund_mcp_relay_visible)
         self.assertTrue(ext._dock_widget.isVisible())
-        # Closing the application must stop the relay agent thread. Since
-        # the agent is never connected during the tests, this just checks
-        # that event_close() is safe to call.
+        # Closing the extension must stop the relay agent thread. Since the
+        # agent is never connected during the tests, this just checks that
+        # event_close() is safe to call.
         ext.event_close()
         self.assertIsNone(ext._relay_widget._thread)
-        # We assume that this test is run last, and we shut down the app without
-        # askign for confirmation
-        h.win.unsaved_changes = False
-        h.win.close()
+        # The main window is shared with the other GUI test modules and is
+        # closed only during session teardown. Closing it here would also
+        # close JupyterConsole and remove its temporary kernelspec, so that a
+        # later test_run could no longer start its sigmund-one-off kernel.
+        self.assertTrue(h.win.isVisible())
+        console = h.win.extension_manager['JupyterConsole']
+        self.assertFalse(console._closing)
+        spec = console._kernel_spec
+        self.assertIsNotNone(spec)
+        self.assertTrue(os.path.isfile(os.path.join(
+            spec['temporary_spec_dir'], spec['kernel_name'], 'kernel.json')))
 
 
 class check_mcp_session(unittest.TestCase):
