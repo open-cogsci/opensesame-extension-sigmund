@@ -13,7 +13,9 @@ call blocks until the GUI thread has produced a result.
 """
 
 import asyncio
+import concurrent.futures
 import functools
+import json
 import logging
 import traceback
 from pathlib import Path
@@ -382,6 +384,71 @@ def _available_item_types(ext):
     )
 
 
+def _jupyter_console_extension(extension):
+    """The jupyter_console extension of the OpenSesame main window, which
+    runs experiments (and test runs). Returns (extension, None), or (None, an
+    error message) when it is not available."""
+    manager = extension.main_window.extension_manager
+    if 'JupyterConsole' not in manager:
+        return None, ('The jupyter_console extension is not available, so the '
+                      'experiment cannot be run.')
+    return manager['JupyterConsole'], None
+
+
+def _test_run(extension, timeout_s, log, variables):
+    """Starts a test run on the GUI thread and returns its Future. Must run on
+    the GUI thread (see run_on_gui_thread)."""
+    console, error = _jupyter_console_extension(extension)
+    if error is not None:
+        raise RuntimeError(error)
+    return console.run_test(timeout_s=timeout_s, log=log, variables=variables)
+
+
+def _wait_for_future(future, timeout):
+    """Waits for a Future on a worker thread and returns its result. Raises
+    RuntimeError if the run did not report back in time."""
+    try:
+        return future.result(timeout=timeout)
+    except concurrent.futures.TimeoutError:
+        raise RuntimeError(
+            'The test run did not report back within %s s.' % timeout)
+
+
+def _test_run_result_text(result):
+    """A short Markdown summary of a test run for the model, with the full
+    result (as JSON) below it."""
+    status = result.get('status', 'UNKNOWN')
+    lines = ['**Test run: %s**' % status]
+    if result.get('duration_s') is not None:
+        lines.append('Duration: %s s' % result['duration_s'])
+    lines.append('Responses were emulated (auto_response backends); no real '
+                 'keyboard or mouse input was collected.')
+    exception = result.get('exception')
+    if exception:
+        where = ''
+        if exception.get('item'):
+            where = ' (item %s, %s phase)' % (
+                exception['item'], exception.get('phase') or 'unknown')
+        lines.append('Error: %s: %s%s' % (
+            exception.get('type'), exception.get('msg'), where))
+    if result.get('traceback'):
+        lines.append('<details><summary>Traceback</summary>\n\n```\n%s\n```\n\n'
+                     '</details>' % result['traceback'])
+    if result.get('stdout'):
+        lines.append('<details><summary>Output</summary>\n\n```\n%s\n```\n\n'
+                     '</details>' % result['stdout'])
+    if result.get('log'):
+        lines.append('<details><summary>Logfile</summary>\n\n```\n%s\n```\n\n'
+                     '</details>' % result['log'])
+    variables = result.get('variables') or {}
+    if variables:
+        lines.append('Variables after the run: %s' % json.dumps(
+            variables, default=str))
+    lines.append('<details><summary>Full result (JSON)</summary>\n\n```json\n%s\n```\n\n'
+                 '</details>' % json.dumps(result, indent=2, default=str))
+    return '\n\n'.join(lines)
+
+
 # ----------------------------------------------------------------------
 # Server factory
 # ----------------------------------------------------------------------
@@ -606,6 +673,51 @@ def make_mcp(extension):
             if last_ret_val is None:
                 return 'The experiment finished successfully'
             return str(last_ret_val)
+
+        @server.tool()
+        async def test_run(timeout_s: int = 60, log: bool = False,
+                           variables: list[str] | None = None) -> str:
+            """Run the experiment that is currently open as a test run, without
+            any user interaction, and report what happened.
+
+            Use this tool to check whether the experiment runs after you have
+            built or changed it, and to debug it when it does not. Keyboard and
+            mouse responses are emulated with random keys, buttons and click
+            positions, so response items do not wait for a participant. Standard
+            forms receive deterministic, appropriate input, such as text, a
+            selected option, or a click on the OK/accept button. The status of
+            the run is PASSED, CRASHED (with the exception, the item and phase
+            it occurred in, and a traceback), TIMED_OUT (the run was stopped
+            after timeout_s seconds), or ABORTED.
+
+            Important:
+
+            - Keyboard and mouse responses are random. A CRASHED or TIMED_OUT
+              status is a real problem; but a PASSED status only means that the
+              experiment runs, not that its logic is correct.
+            - Joystick and srbox response items run in their existing dummy
+              mode; no hardware is accessed. Other hardware-dependent items
+              (eye trackers, button boxes, etc.) cannot be emulated. Disable
+              those items (set their run-if expression to `False`) for a test
+              run. Direct hardware APIs and device-specific interactions are
+              not emulated.
+            - Custom forms with restrictive input filters or validators may
+              require adjustment if the deterministic response is rejected.
+            - A window may briefly appear on the user's desktop.
+            - Set `log=True` to include the logfile content; this is a lot of
+              data, so only do so when you need to inspect the data.
+            - Use `variables` to get the values of specific variables after the
+              run. By default, the response variables (response,
+              response_time, correct, acc, avg_rt) are returned.
+            """
+            future = await run_on_gui_thread(
+                _test_run, timeout_s, log, variables)
+            # The run itself is asynchronous on the GUI thread. Waiting for it
+            # here (off the GUI thread) keeps the agent's event loop and the
+            # GUI responsive; the margin covers the stop of the run.
+            result = await asyncio.to_thread(
+                _wait_for_future, future, timeout_s + 30)
+            return _test_run_result_text(result)
             
         return server
 
