@@ -6,10 +6,10 @@ Sigmund extension (``sigmund/sigmund_widget.py``) as MCP server tools.
 
 Threading: the in-process MCP server runs on the relay agent's thread, while
 the item store, the tab widget and the confirmation dialogs live on the GUI
-thread. Every tool therefore marshals its entire implementation to the GUI
-thread with ``call_on_gui_thread`` (from ``mcp_relay.agent``), wrapped in
-``asyncio.to_thread`` so the agent's event loop stays responsive; the tool
-call blocks until the GUI thread has produced a result.
+thread. Tools that access live experiment state marshal their implementation
+to the GUI thread with ``call_on_gui_thread`` (from ``mcp_relay.agent``),
+wrapped in ``asyncio.to_thread`` so the agent's event loop stays responsive.
+Self-contained documentation tools can remain on the worker thread.
 """
 
 import asyncio
@@ -24,6 +24,8 @@ from qtpy.QtWidgets import QMessageBox
 from datamatrix import DataMatrix
 from mcp.server import MCPServer
 from mcp_relay.agent import call_on_gui_thread
+from libopensesame.exceptions import ItemTypeDoesNotExist
+from libopensesame.item import Item
 from libqtopensesame.misc.config import cfg
 from libqtopensesame.misc.translate import translation_context
 
@@ -36,9 +38,9 @@ MAX_POOL_FILES = 20
 MAX_UNIQUE_VALUES = 5
 
 # ----------------------------------------------------------------------
-# Helpers. All _tool functions below MUST run on the GUI thread (they are
-# always invoked through call_on_gui_thread), because they touch the item
-# store, the tab widget, or show dialogs.
+# Helpers. Functions that access live experiment state must run on the GUI
+# thread (they are invoked through call_on_gui_thread), because they touch the
+# item store, the tab widget, plugin code, or show dialogs.
 # ----------------------------------------------------------------------
 
 def _confirm_action(extension, msg):
@@ -86,24 +88,26 @@ def _adjust_index(index, length):
     return index + length if index < 0 else index
 
 
-def _create_item(extension, item_name, item_type, parent_item_name, index):
-    """Validates the request, asks for confirmation, creates the new item and
-    inserts it into the parent item. Returns (item, None) on success, or
-    (None, error message) on failure.
-    """
+def _create_item(extension, item_name, item_type, parent_item_name, index,
+                 script=None):
+    """Validate, confirm, and create an item and insert it into its parent."""
     items = extension.item_store
     if item_name in items:
         return None, (f'Item {item_name} already exists, '
                        'please choose a different name.')
     if parent_item_name not in items:
         return None, f'Parent item {parent_item_name} does not exist.'
-    if not items.valid_type(item_type):
-        return None, f'Item type {item_type} does not exist.'
+    error = _item_type_error(extension, item_type)
+    if error is not None:
+        return None, error
+    error = _validate_item_script(extension, item_type, item_name, script)
+    if error is not None:
+        return None, error
     if not _confirm_action(extension, _(
             'Create new item {} of type {} in {}?').format(
             item_name, item_type, parent_item_name)):
         return None, ACTION_CANCELLED
-    item = items.new(item_type, item_name)
+    item = items.new(item_type, item_name, script=script)
     items[parent_item_name].insert_child_item(item.name, index)
     return item, None
 
@@ -113,16 +117,6 @@ def _confirm_script_change(extension, item_name, script):
     return _confirm_action(extension, _(
         'Sigmund wants to change the script of {}.').format(item_name)
         + '\n\n' + script)
-
-
-def _apply_script_safely(item, script):
-    """Applies script to item. Returns None on success, else an error message.
-    """
-    try:
-        _apply_script(item, script)
-    except Exception:
-        return _script_error(traceback.format_exc())
-    return None
 
 
 def _set_prepare_run_scripts(item, prepare_script, run_script):
@@ -135,23 +129,95 @@ def _set_prepare_run_scripts(item, prepare_script, run_script):
     item.open_tab()
 
 
+def _item_type_error(extension, item_type):
+    """Return an error if item_type cannot be created in this experiment."""
+    items = extension.item_store
+    if not items.valid_type(item_type):
+        return f'Item type {item_type} does not exist.'
+    if item_type not in items.available_item_types():
+        return (f'Item type {item_type} is not available for the current '
+                'experiment mode.')
+    return None
+
+
+def _validate_item_script(extension, item_type, item_name, script):
+    """Parse a script with the real item class, without side effects.
+
+    Only the runtime Item base is initialized. The QtItem constructor is
+    deliberately bypassed, so validation creates no controls, does not insert
+    anything into the item store, and does not mark the experiment as unsaved.
+    The actual class parser is still used, including GUI sketchpad elements.
+    """
+    if script is None:
+        return None
+    try:
+        item_class = extension.item_store.item_class(item_type)
+        item = item_class.__new__(item_class)
+        Item.__init__(item, item_name, extension.experiment, script)
+    except Exception:
+        return _script_error(traceback.format_exc())
+    return None
+
+
+def _restore_experiment(extension, script, current_item, unsaved):
+    """Restore a complete experiment and its previous UI state."""
+    main_window = extension.main_window
+    error = main_window.regenerate(script)
+    if error is not None:
+        raise RuntimeError(f'Could not restore experiment: {error}')
+    if current_item is not None and current_item in extension.item_store:
+        extension.item_store[current_item].open_tab(select_in_tree=False)
+    else:
+        extension.tabwidget.open_general()
+    main_window.set_unsaved(unsaved)
+
+
+def _atomic(fnc):
+    """Roll back the complete experiment if a mutation raises unexpectedly.
+
+    Expected validation errors are returned before mutation. Successful
+    mutations retain their existing live item objects; only an unexpected
+    failure restores the last complete script and UI state.
+    """
+    @functools.wraps(fnc)
+    def inner(extension, *args, **kwargs):
+        old_script = extension.experiment.to_string()
+        old_unsaved = extension.main_window.unsaved_changes
+        old_current_item = extension.tabwidget.current_item()
+        try:
+            return fnc(extension, *args, **kwargs)
+        except Exception:
+            exc_info = traceback.format_exc()
+            logger.exception('MCP mutation failed; restoring experiment')
+            try:
+                _restore_experiment(extension, old_script, old_current_item,
+                                    old_unsaved)
+            except Exception:
+                logger.exception('Could not restore experiment')
+                return (
+                    'The mutation failed and the experiment could not be '
+                    'restored automatically. Please review the experiment '
+                    'before continuing.\n\n' + exc_info
+                )
+            return _script_error(exc_info)
+    return inner
+
+
 # ----------------------------------------------------------------------
 # Tool implementations (GUI thread)
 # ----------------------------------------------------------------------
 
+@_atomic
 def _new_item(extension, item_name, item_type, parent_item_name, index, script):
     item, error = _create_item(extension, item_name, item_type,
-                               parent_item_name, index)
+                               parent_item_name, index, script=script)
     if error is not None:
         return error
     item.open_tab()
-    if script is not None:
-        error = _apply_script_safely(item, script)
-        if error is not None:
-            return error
     return f'Item {item.name} has been created and is now selected.'
 
 
+@_atomic
 def _new_prepare_run_item(extension, item_name, item_type, parent_item_name,
                           index, prepare_script, run_script):
     item, error = _create_item(extension, item_name, item_type,
@@ -162,6 +228,7 @@ def _new_prepare_run_item(extension, item_name, item_type, parent_item_name,
     return f'Item {item.name} has been created and is now selected.'
 
 
+@_atomic
 def _remove_item_from_parent(extension, parent_item_name, index):
     items = extension.item_store
     if parent_item_name not in items:
@@ -184,6 +251,7 @@ def _remove_item_from_parent(extension, parent_item_name, index):
     return f'Item {item_name} has been removed from {parent_item_name}.'
 
 
+@_atomic
 def _rename_item(extension, from_item_name, to_item_name):
     items = extension.item_store
     item, error = _get_existing_item(extension, from_item_name)
@@ -202,6 +270,7 @@ def _rename_item(extension, from_item_name, to_item_name):
     return f'{from_item_name} has been renamed to {new_name}.'
 
 
+@_atomic
 def _add_existing_item_to_parent(extension, item_name, parent_item_name,
                                  index):
     items = extension.item_store
@@ -219,18 +288,21 @@ def _add_existing_item_to_parent(extension, item_name, parent_item_name,
     return f'Item {item_name} has been added to {parent_item_name} and is now selected.'
 
 
+@_atomic
 def _update_item_script(extension, item_name, script):
     item, error = _get_existing_item(extension, item_name)
     if error is not None:
         return error
     if not _confirm_script_change(extension, item_name, script):
         return ACTION_CANCELLED
-    error = _apply_script_safely(item, script)
+    error = _validate_item_script(extension, item.item_type, item.name, script)
     if error is not None:
         return error
+    _apply_script(item, script)
     return f'{item_name} has been updated.'
 
 
+@_atomic
 def _update_prepare_run_item(extension, item_name, prepare_script, run_script):
     item, error = _get_existing_item(extension, item_name)
     if error is not None:
@@ -244,6 +316,7 @@ def _update_prepare_run_item(extension, item_name, prepare_script, run_script):
     return f'{item_name} has been updated.'
 
 
+@_atomic
 def _update_loop_table(extension, item_name, columns):
     loop_item, error = _get_existing_item(extension, item_name)
     if error is not None:
@@ -271,6 +344,7 @@ def _update_loop_table(extension, item_name, columns):
             f'cycles and {len(columns)} columns.')
 
 
+@_atomic
 def _update_run_if_expression(extension, parent_sequence_name, index, run_if):
     items = extension.item_store
     if parent_sequence_name not in items:
@@ -292,7 +366,12 @@ def _update_run_if_expression(extension, parent_sequence_name, index, run_if):
     return f'Run-if expression has been updated in {parent_sequence_name}.'
 
 
+@_atomic
 def _set_global_var(extension, var_name, value):
+    if not _confirm_action(extension, _(
+            'Set global experiment variable {} to {}?').format(
+            var_name, value)):
+        return ACTION_CANCELLED
     exp = extension.experiment
     exp.var.set(var_name, value)
     # Rebuild the overview area and show/ refresh the general properties, so
@@ -325,7 +404,12 @@ def _get_general_script(extension):
     return extension.experiment.to_string()
 
 
+@_atomic
 def _update_general_script(extension, script):
+    if not _confirm_action(extension, _(
+            'Sigmund wants to replace the entire experiment.') +
+            '\n\n' + script):
+        return ACTION_CANCELLED
     err_msg = extension.main_window.regenerate(script)
     if err_msg is None:
         return ('The general script has been updated. '
@@ -379,9 +463,17 @@ def _get_doc(path, **kwargs):
 def _available_item_types(ext):
     if ext is None:
         return []
-    return (
-        ext.item_store.built_in_types + list(ext.plugin_manager._plugins.keys())
-    )
+    return ext.item_store.available_item_types()
+
+
+def _get_item_example(extension, item_type):
+    try:
+        doc = extension.item_store.reference_doc(item_type)
+    except ItemTypeDoesNotExist:
+        doc = None
+    if doc is None:
+        return f'Error: no reference documentation for {item_type}'
+    return doc
 
 
 def _jupyter_console_extension(extension):
@@ -468,21 +560,20 @@ def make_mcp(extension):
             call_on_gui_thread, functools.partial(fnc, extension, *args))
 
     def inner():
-        instructions = _get_doc('instructions.md',
-                available_item_types=_available_item_types(extension))
+        instructions = _get_doc('instructions.md')
         server = MCPServer('opensesame', instructions=instructions)
     
         @server.tool()
         async def new_item(item_name: str, item_type: str,
                            parent_item_name: str, index: int = 0,
                            script: str | None = None) -> str:
-            """Create a new item of the given type and and insert it into a parent
+            """Create a new item of the given type and insert it into a parent
             item at the given index.
             
             Important:
         
             - To create inline_script/ inline_javascript items, use the
-              `new_inline_script` / `new_inline_javascript tools.
+              `new_inline_script` / `new_inline_javascript` tools.
             - Do not guess script syntax, but use `get_item_example` to get
               a documented example.
             """
@@ -609,66 +700,72 @@ def make_mcp(extension):
             """
             return await run_on_gui_thread(_update_general_script, script)            
             
-        # The tools below are not run on the GUI thread
-
-        @server.tool()
-        def get_item_script(item_name: str) -> str:
-            """Return the script for a given item."""
-            return _get_item_script(extension, item_name)
-            
-        @server.tool()
-        def get_inline_script(item_name: str) -> dict:
-            """Return a dict with prepare and run keys containing the script for
-            a given inline_script item.
-            """
-            return _get_prepare_run_script(extension, item_name)
-
-        @server.tool()
-        def get_inline_javascript(item_name: str) -> dict:
-            """Return a dict with prepare and run keys containing the script for
-            a given inline_javascript item.
-            """
-            return _get_prepare_run_script(extension, item_name)
-            
-        @server.tool()
-        def get_general_script() -> str:
-            """Return the general script: the full experiment as OpenSesame
-            script.
-            """
-            return _get_general_script(extension)
-            
-        @server.tool()
-        def get_item_example(item_type: str) -> str:
-            """Get example syntax documentation for an item type."""
-            if item_type == 'inline_script':
-                ext = 'py'
-            elif item_type == 'inline_javascript':
-                ext = 'js'
-            else:
-                ext = 'osexp'
-            try:
-                return _get_doc(f'{item_type}.{ext}')
-            except FileNotFoundError:
-                return f'Error: no example syntax documentation for {item_type}'
-                
+        # Self-contained general documentation stays on the worker thread.
         @server.tool()
         def get_general_script_example() -> str:
             """Get example syntax documentation for the general script."""
             return _get_doc('osexp_syntax.osexp')
-        
+
+        # Tools below access live experiment or plugin state on the GUI thread.
         @server.tool()
-        def get_current_experiment_structure() -> dict:
-            """Get an overview of the experiment is at it currently is: item
+        async def get_item_script(item_name: str) -> str:
+            """Return the script for a given item."""
+            return await run_on_gui_thread(_get_item_script, item_name)
+
+        @server.tool()
+        async def get_inline_script(item_name: str) -> dict:
+            """Return a dict with prepare and run keys containing the script for
+            a given inline_script item.
+            """
+            return await run_on_gui_thread(_get_prepare_run_script, item_name)
+
+        @server.tool()
+        async def get_inline_javascript(item_name: str) -> dict:
+            """Return a dict with prepare and run keys containing the script for
+            a given inline_javascript item.
+            """
+            return await run_on_gui_thread(_get_prepare_run_script, item_name)
+
+        @server.tool()
+        async def get_general_script() -> str:
+            """Return the general script: the full experiment as OpenSesame
+            script.
+            """
+            return await run_on_gui_thread(_get_general_script)
+
+        @server.tool()
+        async def get_item_example(item_type: str) -> str:
+            """Get reference documentation and example syntax for an item type.
+
+            OpenSesame script examples are unindented item bodies without a
+            define line. Documents can also contain API guides and examples.
+            """
+            return await run_on_gui_thread(_get_item_example, item_type)
+
+        @server.tool()
+        async def list_available_item_types() -> list[str]:
+            """List item types that can be created in the current experiment.
+
+            The list reflects the current mode, enabled plugins, and item
+            support checks. Call this before creating an item.
+            """
+            return await run_on_gui_thread(_available_item_types)
+
+        @server.tool()
+        async def get_current_experiment_structure() -> dict:
+            """Get an overview of the experiment as it currently is: item
             names and types, and variables defined by loop items. Call this tool
             whenever you're unsure about the current state.
             """
-            return _get_experiment_structure(extension)
-            
+            return await run_on_gui_thread(_get_experiment_structure)
+
         @server.tool()
         def get_experiment_execution_result() -> str:
-            """Call this tool when the user asks you to fix an error in an 
-            experiment. Returns a detailed error message (if any) that 
-            occurred during the last run of the experiment.
+            """Return the detailed result of the last experiment run, if any.
+
+            For a better picture of what goes wrong, also use the test_run tool
+            to execute the current experiment with emulated responses and
+            inspect its status, traceback, output, and variables.
             """
             if last_ret_val is None:
                 return 'The experiment finished successfully'

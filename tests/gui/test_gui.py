@@ -29,6 +29,18 @@ def call(name, **arguments):
     return res.content[0].text
 
 
+def call_list(name, **arguments):
+    """Calls a list-valued tool and decodes its structured MCP result."""
+    res = harness().call_tool(name, **arguments)
+    harness().app.processEvents()
+    structured = res.structured_content
+    if structured is not None:
+        return structured.get('result', structured) if isinstance(
+            structured, dict) else structured
+    # Compatibility with MCP versions that only return flattened text blocks.
+    return [content.text for content in res.content]
+
+
 class check_extension(unittest.TestCase):
     """Checks the state of the extension after OpenSesame has started.""" 
     def runTest(self):
@@ -48,7 +60,7 @@ class check_extension(unittest.TestCase):
 
 
 class check_tools(unittest.TestCase):
-    """Exercises all ten MCP tools through the same cross-thread path that a
+    """Exercises the MCP tools through the same cross-thread path that a
     real relay session uses, including the error handling.
     """   
     def runTest(self):
@@ -108,6 +120,14 @@ class check_tools(unittest.TestCase):
         self.assertEqual(res['prepare'], 'y = 0')
         self.assertEqual(res['run'], 'print(y)')
         # --- new inline_javascript ---
+        h.win.experiment.var.canvas_backend = 'osweb'
+        available = call_list('list_available_item_types')
+        self.assertIn('inline_javascript', available)
+        self.assertNotIn('inline_script', available)
+        self.assertIn('not available',
+            call('new_inline_script', item_name='unavailable_py',
+                 parent_item_name='experiment'))
+        self.assertNotIn('unavailable_py', h.items)
         res = call('new_inline_javascript', item_name='my_inline_javascript',
                    parent_item_name='experiment',
                    index=0, prepare_script='x = 0', run_script='console.log(x)')
@@ -123,7 +143,8 @@ class check_tools(unittest.TestCase):
         res = call('get_inline_javascript', item_name='my_inline_javascript')
         res = json.loads(res)
         self.assertEqual(res['prepare'], 'y = 0')
-        self.assertEqual(res['run'], 'console.log(y)')        
+        self.assertEqual(res['run'], 'console.log(y)')
+        h.win.experiment.var.canvas_backend = 'psycho'
         # --- rename_item, optionally with an initializing script ---
         result = call('rename_item', from_item_name='my_sketchpad2',
                       to_item_name='my_renamed')
@@ -220,9 +241,60 @@ class check_tools(unittest.TestCase):
         self.assertIn('Error:',
                       call('get_item_example', item_type='fake_item_type'))
         self.assertIn('define', call('get_general_script_example'))
+        available = call_list('list_available_item_types')
+        self.assertIn('sketchpad', available)
+        self.assertNotIn('inline_javascript', available)
+        self.assertIn('not available',
+            call('new_item', item_name='unavailable_js',
+                 item_type='inline_javascript', parent_item_name='experiment'))
+        self.assertNotIn('unavailable_js', h.items)
+        # Invalid scripts are rejected without changing the live item or
+        # leaving a newly created item behind.
+        before = h.items['my_renamed'].to_string()
+        self.assertIn('error', call('update_item_script',
+                      item_name='my_renamed',
+                      script='draw rect x=0 y=0 w=10').lower())
+        self.assertEqual(before, h.items['my_renamed'].to_string())
+        self.assertIn('error', call('new_item', item_name='invalid_script',
+                      item_type='sketchpad', parent_item_name='experiment',
+                      script='draw rect x=0 y=0 w=10').lower())
+        self.assertNotIn('invalid_script', h.items)
         res = call('get_current_experiment_structure')
         res = json.loads(res)
         self.assertEqual(res['item_name'], 'experiment')
+
+
+class check_atomic_rollback(unittest.TestCase):
+    """Unexpected live-mutation failures restore the prior complete state."""
+
+    def runTest(self):
+
+        from unittest import mock
+        from opensesame_extensions.sigmund.sigmund_mcp_relay.servers \
+            import mcp_opensesame
+
+        h = harness()
+        before = h.win.experiment.to_string()
+        h.win.set_unsaved(False)
+        h.items['experiment'].open_tab()
+        old_update = mcp_opensesame._apply_script
+
+        def fail_after_partial_parse(item, script):
+            # Simulate a plugin that raises after modifying its live state.
+            item.var.description = 'partially modified'
+            raise RuntimeError('injected failure')
+
+        try:
+            with mock.patch.object(mcp_opensesame, '_apply_script',
+                                   side_effect=fail_after_partial_parse):
+                result = call('update_item_script', item_name='experiment',
+                              script='set description "new description"')
+            self.assertIn('injected failure', result)
+            self.assertEqual(before, h.win.experiment.to_string())
+            self.assertFalse(h.win.unsaved_changes)
+            self.assertEqual(h.win.tabwidget.current_item(), 'experiment')
+        finally:
+            mcp_opensesame._apply_script = old_update
 
 
 class check_action_review(unittest.TestCase):
@@ -255,6 +327,20 @@ class check_action_review(unittest.TestCase):
                           item_type='logger', parent_item_name='experiment')
             self.assertIn('created and is now selected', result)
             self.assertIn('reviewed', harness().items)
+            # Global variables and full-script replacement are mutations too,
+            # and must honor the same action-review setting.
+            answers.append(QMessageBox.No)
+            result = call('set_global_var', var_name='reviewed_global',
+                          value='42')
+            self.assertEqual(result, mcp_opensesame.ACTION_CANCELLED)
+            self.assertNotIn('reviewed_global', harness().win.experiment.var)
+            before = harness().win.experiment.to_string()
+            answers.append(QMessageBox.No)
+            result = call('update_general_script',
+                          script=before + '\nset another_global 1\n')
+            self.assertEqual(result, mcp_opensesame.ACTION_CANCELLED)
+            self.assertEqual(before, harness().win.experiment.to_string())
+            self.assertNotIn('another_global', harness().win.experiment.var)
         finally:
             mcp_opensesame.QMessageBox.question = old_question
             cfg.sigmund_mcp_relay_review_actions = False

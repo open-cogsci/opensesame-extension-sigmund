@@ -26,6 +26,7 @@ EXPECTED_TOOLS = {
     'update_loop_table',
     'update_run_if_expression',
     'get_item_example',
+    'list_available_item_types',
     'get_general_script_example',
     'get_item_script',
     'get_inline_script',

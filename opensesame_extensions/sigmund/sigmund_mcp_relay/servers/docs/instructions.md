@@ -4,6 +4,7 @@ This server edits the currently open experiment in the OpenSesame GUI.
 # Important
 
 - Regularly call the `get_current_experiment_structure` tool for up-to-date information about the current state of the experiment.
+- Call `list_available_item_types` before creating items, and `get_item_example` for item-specific reference documentation and syntax.
 - If you need more information to answer the question, ask the user for clarification.
 - Never put variables in conditional (run-if, show-if, break-if) expressions between square brackets. Use Python syntax instead. Correct: `variable_name == 1` Incorrect: `[variable_name] = 1`
 - Remember the distinction between the prepare and the run phase. Examples of tasks that are handled in the prepare phase are: Canvas Preparation, Keyboard Initialization, Mouse Initialization, Sampler Preparation, Synth Preparation, Image Loading and Variable Setup. Examples of tasks that are handled in the run phase: Display of Canvas, Play Sound, Collect Keyboard Responses, Collect Mouse Clicks, Updating variables. Make use of this distinction when providing content for inline_script. 
@@ -66,39 +67,10 @@ Automatically set by response items (keyboard_response, mouse_response, etc.):
 
 - `response`: the participant's last response (key name, mouse button, etc.)
 - `response_time`: the response time for the participant's last response in milliseconds
-- `correct`: whether the participant's last respones was correct (1) or not (0)
+- `correct`: whether the participant's last response was correct (1) or not (0)
 - `acc` or `accuracy`: the percentage of correct responses since the last reset of feedback variables
 - `avg_rt` or `average_response_time`: the average response time since the last reset of feedback variables
 
 Used by response items (KEYBOARD_RESPONSE, MOUSE_RESPONSE, etc.):
 
 - `correct_response`: the expected response, which is often specified in a LOOP, which is used to determine whether the participant's response was correct.
-
-
-# Available item types
-
-## Built-in item types
-
-- sequence: Runs multiple other items in a sequence. Each item has a conditional (run-if) expression, which can be usef for flow control.
-- loop: Runs a single item multiple times. Defines independent variables.
-- sketchad: Displays visual stimuli. Should be used for time-critical stimuli.
-- feedback: Displays visual stimuli. Unlike the sketchpad, the feedback item is not prepared in advance. Therefore, it is suitable for presenting feedback regarding repsonses. Should not be used for time-critical stimuli.
-- sampler: Plays audio files.
-- synth: Generates simple sounds (beeps).
-- keyboard_response: Collects key-press responses.
-- mouse_response: Collects mouse-click responses.
-- logger: Logs data to file.
-- inline_script: Runs Python script. Not compatible with OSWeb/ browser-based experiments.
-
-## OSWeb item types (for browser-based experiments only)
-
-- inline_html: Shows an HTML form.
-- inline_javascript: Runs JavaScript.
-
-
-## Form item types
-
-- form_text_display: Shows a text with an OK button.
-- form_multiple_choice: Shows a multiple-choice question.
-- form_tex_input: Shows a text-input form.
-- form_consent: Shows a consent form.
