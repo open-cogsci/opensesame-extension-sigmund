@@ -2,6 +2,7 @@
 relay) inside the OpenSesame GUI process.
 """
 import logging
+from pathlib import Path
 from qtpy.QtCore import Qt
 from qtpy.QtWidgets import QDockWidget
 from libopensesame.oslogging import oslogger
@@ -25,6 +26,7 @@ class SigmundMcpRelay(BaseExtension):
         self._dock_widget = None
         self._relay_widget = None
         self._visible = False
+        self.action.setVisible(cfg.sigmund_mcp_relay_enabled)
         if cfg.sigmund_mcp_relay_enabled and cfg.sigmund_mcp_relay_visible:
             self.activate()
 
@@ -90,3 +92,7 @@ class SigmundMcpRelay(BaseExtension):
         self._visible = visible
         cfg.sigmund_mcp_relay_visible = visible
         self.set_checked(visible)
+
+    def icon(self):
+        """Return the icon for the extension."""
+        return str(Path(__file__).parent / 'sigmund.png')

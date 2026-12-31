@@ -9,6 +9,15 @@ icon = 'help-faq'
 label = "Sigmund 3"
 tooltip = "Connect to Sigmund 3"
 checkable = True
+toolbar = {
+    "index": 7,
+    "separator_before": False,
+    "separator_after": True
+}
+menu = {
+    "index": 4,
+    "submenu": "Tools"
+}
 settings = {
     "sigmund_mcp_relay_show_version_toggle": not only_sigmund3,
     "sigmund_mcp_relay_enabled": only_sigmund3,

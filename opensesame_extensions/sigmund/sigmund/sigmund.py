@@ -22,6 +22,7 @@ class Sigmund(BaseExtension):
         self._sigmund_widget = None
         self._visible = False
         self._current_exception = None
+        self.action.setVisible(not cfg.sigmund_mcp_relay_enabled)
         if not cfg.sigmund_mcp_relay_enabled and cfg.sigmund_visible:
             self.activate()
 
