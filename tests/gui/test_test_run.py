@@ -88,6 +88,7 @@ class check_test_run(unittest.TestCase):
         def add_tab_and_check_environment(*args, **kwargs):
             tab = original_add_tab(*args, **kwargs)
             if tab is not None and kwargs.get('test_run'):
+                self.assertEqual(console._test_run['timeout_s'], 30)
                 import openexp
                 import libopensesame
                 manager = tab.kernel_manager
@@ -122,7 +123,6 @@ class check_test_run(unittest.TestCase):
             tools = await session.list_tools()
             self.assertIn('test_run', {tool.name for tool in tools.tools})
             result = await session.call_tool('test_run', {
-                'timeout_s': 30,
                 'log': True,
                 'variables': ['response', 'response_time', 'subject_nr',
                        'form_response', 'joystick_response'],

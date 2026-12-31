@@ -36,6 +36,11 @@ last_ret_val = None  # is set to the return value of the last experiment run
 ACTION_CANCELLED = 'I do not approve this action.'
 MAX_POOL_FILES = 20
 MAX_UNIQUE_VALUES = 5
+# LibreChat's default MCP request timeout is 60 seconds. Keep the experiment,
+# cleanup, and result collection below that (and therefore also below the
+# relay's default 300-second request timeout).
+TEST_RUN_TIMEOUT_S = 30
+TEST_RUN_WAIT_TIMEOUT_S = 45
 
 # ----------------------------------------------------------------------
 # Helpers. Functions that access live experiment state must run on the GUI
@@ -487,13 +492,14 @@ def _jupyter_console_extension(extension):
     return manager['JupyterConsole'], None
 
 
-def _test_run(extension, timeout_s, log, variables):
-    """Starts a test run on the GUI thread and returns its Future. Must run on
-    the GUI thread (see run_on_gui_thread)."""
+def _test_run(extension, log, variables):
+    """Starts a fixed-duration test run on the GUI thread and returns its
+    Future. Must run on the GUI thread (see run_on_gui_thread)."""
     console, error = _jupyter_console_extension(extension)
     if error is not None:
         raise RuntimeError(error)
-    return console.run_test(timeout_s=timeout_s, log=log, variables=variables)
+    return console.run_test(timeout_s=TEST_RUN_TIMEOUT_S, log=log,
+                            variables=variables)
 
 
 def _wait_for_future(future, timeout):
@@ -772,7 +778,7 @@ def make_mcp(extension):
             return str(last_ret_val)
 
         @server.tool()
-        async def test_run(timeout_s: int = 60, log: bool = False,
+        async def test_run(log: bool = False,
                            variables: list[str] | None = None) -> str:
             """Run the experiment that is currently open as a test run, without
             any user interaction, and report what happened.
@@ -785,12 +791,16 @@ def make_mcp(extension):
             selected option, or a click on the OK/accept button. The status of
             the run is PASSED, CRASHED (with the exception, the item and phase
             it occurred in, and a traceback), TIMED_OUT (the run was stopped
-            after timeout_s seconds), or ABORTED.
+            after the fixed 30-second timeout), or ABORTED.
 
             Important:
 
-            - Keyboard and mouse responses are random. A CRASHED or TIMED_OUT
-              status is a real problem; but a PASSED status only means that the
+            - The experiment timeout is fixed at 30 seconds. If the status is
+              TIMED_OUT, ask the user if you can temporarily reduce the number
+              of trials.
+            - OSWeb experiments are not supported.
+            - Keyboard and mouse responses are random. A CRASHED status is a
+              real problem; but a PASSED status only means that the
               experiment runs, not that its logic is correct.
             - Joystick and srbox response items run in their existing dummy
               mode; no hardware is accessed. Other hardware-dependent items
@@ -807,13 +817,14 @@ def make_mcp(extension):
               run. By default, the response variables (response,
               response_time, correct, acc, avg_rt) are returned.
             """
-            future = await run_on_gui_thread(
-                _test_run, timeout_s, log, variables)
+            if extension.experiment.var.get('canvas_backend', None) == 'osweb':
+                return 'Cannot perform test runs for OSWeb experiments. Please ask the user to run a manual test in the browser.'
+            future = await run_on_gui_thread(_test_run, log, variables)
             # The run itself is asynchronous on the GUI thread. Waiting for it
             # here (off the GUI thread) keeps the agent's event loop and the
             # GUI responsive; the margin covers the stop of the run.
             result = await asyncio.to_thread(
-                _wait_for_future, future, timeout_s + 30)
+                _wait_for_future, future, TEST_RUN_WAIT_TIMEOUT_S)
             return _test_run_result_text(result)
             
         return server

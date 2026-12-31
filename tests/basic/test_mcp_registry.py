@@ -78,8 +78,13 @@ class check_registry(unittest.TestCase):
             tools['get_general_script'].input_schema)
         test_run_schema = tools['test_run'].input_schema
         self.assertEqual(set(test_run_schema['properties']),
-                         {'timeout_s', 'log', 'variables'})
+                         {'log', 'variables'})
         self.assertNotIn('required', test_run_schema)
+        self.assertIn('fixed 30-second timeout',
+                      tools['test_run'].description)
+        # A caller-supplied timeout must not be silently accepted and ignored.
+        with self.assertRaises(ToolError):
+            call(server, 'test_run', {'timeout_s': 120})
         # Unknown tools and invalid arguments raise clean ToolErrors, rather
         # than crashing the server.
         with self.assertRaises(ToolError):
