@@ -1,6 +1,6 @@
 [tool.poetry]
 name = "opensesame-extension-sigmund"
-version = "2.0.0"
+version = "2.1.0"
 description = "SigmundAI copilot extension for OpenSesame and Sigmund Analyst"
 authors = ["Sebastiaan Mathôt <s.mathot@cogsci.nl>"]
 readme = "readme.md"
@@ -17,6 +17,8 @@ websockets = ">= 10"
 pyqt_code_editor = ">= 1.7.1"
 opensesame-core = ">= 5.0.0a0"
 jinja2 = "*"
+mcp = ">= 2"
+uvicorn = ">= 0.30"
 
 [build-system]
 requires = ["poetry-core"]

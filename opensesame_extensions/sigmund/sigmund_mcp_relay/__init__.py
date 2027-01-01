@@ -24,6 +24,11 @@ settings = {
     "sigmund_mcp_relay_visible": True,
     "sigmund_mcp_relay_review_actions": False,
     "sigmund_mcp_relay_url": "https://chat.sigmundai.eu:8080",
+    # Optional second entrance for local MCP clients, such as Claude Code.
+    # These settings are read at startup; restart OpenSesame after changing
+    # them. The server binds to 127.0.0.1 only and has no authentication.
+    "sigmund_mcp_relay_local_enabled": False,
+    "sigmund_mcp_relay_local_port": 8765,
 }
 modes = ["default", "ide"]
 priority = 1001

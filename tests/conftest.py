@@ -24,6 +24,9 @@ _agent_widget.load_state = lambda state_file: None
 from libqtopensesame.misc.config import cfg as _cfg
 _cfg.register('sigmund_mcp_relay_enabled', False)
 _cfg.sigmund_mcp_relay_enabled = False
+# Never open a loopback listening socket implicitly during the test suite.
+_cfg.register('sigmund_mcp_relay_local_enabled', False)
+_cfg.sigmund_mcp_relay_local_enabled = False
 
 
 @pytest.fixture(scope='session', autouse=True)

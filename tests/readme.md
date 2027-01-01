@@ -13,8 +13,9 @@ full PyQt application offscreen on a virtual display.
   in the main OpenSesame repository. These check the extension's state after
   startup, exercise all ten MCP tools through the same cross-thread path
   that a real relay session uses (GUI-thread marshalling), the
-  action-review dialogs, the extension's lifecycle, and a full MCP session
-  over in-memory streams.
+  action-review dialogs, the extension's lifecycle, a full MCP session over
+  in-memory streams, and the optional local server over real loopback
+  Streamable HTTP (including startup errors and shutdown).
 
 This extension has no meaningful headless group, because it doesn't run
 experiments by itself; that group exists in the main OpenSesame repository.
